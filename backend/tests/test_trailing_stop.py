@@ -297,3 +297,121 @@ async def test_trailing_stop_dynamic_ratchet_sell(async_session: AsyncSession):
     assert action["new_sl"] == 4177.00
     assert action["new_sl"] < pos.open_price
 
+
+@pytest.mark.asyncio
+async def test_trailing_stop_risk_profile_modulation(async_session: AsyncSession):
+    from app.risk.profiles import apply_risk_profile
+    svc = TrailingStopService(async_session)
+
+    # Position with 0.85R profit (between LOW 0.75R and NORMAL 1.0R)
+    # Initial risk = 4180.00 - 4170.00 = 10.00 points
+    # Current price = 4188.50 (+8.50 points => 0.85R)
+    pos = PositionSyncItem(
+        ticket=3001,
+        symbol="XAUUSD",
+        side="BUY",
+        volume=0.01,
+        open_price=4180.00,
+        current_price=4188.50,
+        stop_loss=4170.00,
+        initial_stop_loss=4170.00,
+        take_profit=4200.00,
+        profit=0.05,
+        magic_number=202601
+    )
+
+    # Under NORMAL profile (BE trigger = 1.0R): 0.85R should NOT trigger BE
+    apply_risk_profile("NORMAL")
+    action_normal = await svc.evaluate_position("TEST_ACC", pos)
+    assert action_normal is None
+
+    # Under LOW profile (BE trigger = 0.75R): 0.85R SHOULD trigger BE
+    apply_risk_profile("LOW")
+    action_low = await svc.evaluate_position("TEST_ACC", pos)
+    assert action_low is not None
+    assert action_low["reason"] == "BREAK_EVEN"
+
+    # Reset back to NORMAL
+    apply_risk_profile("NORMAL")
+
+
+@pytest.mark.asyncio
+async def test_trailing_stop_drawdown_defensive_modulation(async_session: AsyncSession):
+    from app.risk.profiles import apply_risk_profile
+    from app.models.account import AccountCreate
+    apply_risk_profile("NORMAL")
+    svc = TrailingStopService(async_session)
+
+    # Create account with balance 10,000 and equity 9,760 (Drawdown = 2.4%, max daily = 3.0%)
+    # Stress ratio = 0.024 / 0.030 = 0.80 (>= 0.70 => DEFENSIVE MODE)
+    # In DEFENSIVE MODE: be_multiplier = 0.50 => effective BE trigger = 1.0R * 0.5 = 0.5R
+    acc_repo = svc.acc_repo
+    await acc_repo.upsert(AccountCreate(
+        account_id="STRESSED_ACC",
+        broker="TestBroker",
+        server="TestServer",
+        currency="USD",
+        leverage=100,
+        balance=10000.0,
+        equity=9760.0,
+        margin=100.0,
+        free_margin=9660.0,
+        floating_profit=-240.0
+    ))
+
+    # Position with 0.60R profit (below normal 1.0R, but above defensive 0.50R)
+    # Initial risk = 4180.00 - 4170.00 = 10.00
+    # Current price = 4186.00 (profit dist = 6.00 => 0.60R)
+    pos = PositionSyncItem(
+        ticket=3002,
+        symbol="XAUUSD",
+        side="BUY",
+        volume=0.01,
+        open_price=4180.00,
+        current_price=4186.00,
+        stop_loss=4170.00,
+        initial_stop_loss=4170.00,
+        take_profit=4200.00,
+        profit=0.05,
+        magic_number=202601
+    )
+
+    action = await svc.evaluate_position("STRESSED_ACC", pos)
+    assert action is not None
+    assert action["reason"] == "BREAK_EVEN"
+    assert action["stress_level"] == "DEFENSIVE"
+    assert action["stress_ratio"] >= 0.70
+
+
+@pytest.mark.asyncio
+async def test_trailing_stop_emergency_stop_instant_lock(async_session: AsyncSession):
+    svc = TrailingStopService(async_session)
+
+    # Engage emergency stop kill-switch
+    settings.RISK_EMERGENCY_STOP = True
+
+    try:
+        # Position with tiny floating profit (0.15R)
+        pos = PositionSyncItem(
+            ticket=3003,
+            symbol="XAUUSD",
+            side="BUY",
+            volume=0.01,
+            open_price=4180.00,
+            current_price=4181.50, # Price is comfortably above entry + safe distance
+            stop_loss=4175.00,
+            initial_stop_loss=4175.00,
+            take_profit=4200.00,
+            profit=0.10,
+            magic_number=202601
+        )
+
+        action = await svc.evaluate_position("TEST_ACC", pos)
+        assert action is not None
+        assert action["reason"] == "BREAK_EVEN"
+        assert action["stress_level"] == "EMERGENCY"
+        assert action["new_sl"] == 4180.05
+    finally:
+        settings.RISK_EMERGENCY_STOP = False
+
+

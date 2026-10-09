@@ -271,7 +271,11 @@ async def get_risk_status(
             "max_exposure_per_symbol": settings.RISK_MAX_EXPOSURE_PER_SYMBOL,
             "max_total_exposure": settings.RISK_MAX_TOTAL_EXPOSURE,
             "max_spread_points": settings.RISK_MAX_SPREAD_POINTS,
+            "break_even_trigger_r": settings.BREAK_EVEN_TRIGGER_R,
             "break_even_trigger_usd": settings.BREAK_EVEN_TRIGGER_USD,
+            "trailing_stop_trigger_r": settings.TRAILING_STOP_TRIGGER_R,
+            "trailing_stop_distance_r": settings.TRAILING_STOP_DISTANCE_R,
+            "trailing_stop_atr_multiplier": settings.TRAILING_STOP_ATR_MULTIPLIER,
             "trailing_stop_distance_points": settings.TRAILING_STOP_DISTANCE_POINTS
         },
         "recent_breaches": [

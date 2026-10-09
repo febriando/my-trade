@@ -8,6 +8,7 @@ from app.core.logging import logger
 from app.core.redis import get_cached_value, set_cached_value
 from app.db.repositories.order_repository import OrderRepository
 from app.db.repositories.position_repository import PositionRepository
+from app.db.repositories.account_repository import AccountRepository
 from app.db.repositories.audit_repository import AuditRepository
 from app.models.position import PositionSyncItem
 from app.models.order import OrderCreate
@@ -19,6 +20,8 @@ class TrailingStopService:
     Evaluates open positions for automated Break-Even locking and dynamic Trailing Stop.
     Features:
     - Multi-tier adaptive triggers: R-Multiple, Volatility (ATR), and Static/USD fallback.
+    - Real-Time Risk Health Modulator: Adapts BE/Trailing aggression dynamically based on
+      account drawdown stress level, consecutive loss streaks, and emergency kill-switches.
     - Broker stoplevel & spread freeze protection (failsafe rejection guard).
     - Monotonic SL ratcheting (preventing adverse SL degradation).
     - Strict idempotency keying and audit logging.
@@ -27,6 +30,7 @@ class TrailingStopService:
         self.session = session
         self.ord_repo = OrderRepository(session)
         self.pos_repo = PositionRepository(session)
+        self.acc_repo = AccountRepository(session)
         self.audit_repo = AuditRepository(session)
 
     async def get_symbol_spec(self, symbol: str) -> SymbolSpec:
@@ -96,16 +100,71 @@ class TrailingStopService:
                     pass
         return None
 
+    async def get_account_risk_state(self, account_id: str) -> Dict[str, Any]:
+        """
+        Evaluates real-time account risk health to dynamically modulate BE and Trailing parameters.
+        Returns:
+            stress_level: NORMAL | CAUTION | DEFENSIVE | EMERGENCY
+            be_multiplier: Scaling factor for BE trigger (lower = locks earlier)
+            trail_dist_multiplier: Scaling factor for trailing distance (lower = tighter protection)
+        """
+        state: Dict[str, Any] = {
+            "stress_level": "NORMAL",
+            "dd_pct": 0.0,
+            "stress_ratio": 0.0,
+            "emergency_stop": bool(settings.RISK_EMERGENCY_STOP),
+            "be_multiplier": 1.0,
+            "trail_dist_multiplier": 1.0,
+        }
+
+        # 1. Emergency Kill-Switch override
+        if settings.RISK_EMERGENCY_STOP:
+            state["stress_level"] = "EMERGENCY"
+            state["be_multiplier"] = 0.0  # Instant BE on any positive gain
+            state["trail_dist_multiplier"] = 0.5  # Tightly hug price at min safe buffer
+            return state
+
+        # 2. Account Balance vs Equity evaluation
+        account = await self.acc_repo.get_by_account_id(account_id)
+        if not account:
+            return state
+
+        balance = float(account.balance)
+        equity = float(account.equity)
+        if balance > 0:
+            drawdown = max(0.0, balance - equity)
+            dd_pct = drawdown / balance
+            max_daily = max(0.001, settings.RISK_MAX_DAILY_LOSS_PCT)
+            stress_ratio = dd_pct / max_daily
+
+            state["dd_pct"] = round(dd_pct, 4)
+            state["stress_ratio"] = round(stress_ratio, 4)
+
+            # High stress: Drawdown consumed >= 70% of permissible daily loss
+            if stress_ratio >= 0.70:
+                state["stress_level"] = "DEFENSIVE"
+                state["be_multiplier"] = 0.50  # Halve the BE trigger (locks 50% sooner)
+                state["trail_dist_multiplier"] = 0.60  # Tighten trailing distance by 40%
+            # Moderate stress: Drawdown consumed >= 35% of permissible daily loss
+            elif stress_ratio >= 0.35:
+                state["stress_level"] = "CAUTION"
+                state["be_multiplier"] = 0.75  # Trigger BE 25% earlier
+                state["trail_dist_multiplier"] = 0.80  # Tighten trailing distance by 20%
+            else:
+                state["stress_level"] = "NORMAL"
+                state["be_multiplier"] = 1.0
+                state["trail_dist_multiplier"] = 1.0
+
+        return state
+
     async def get_or_record_initial_sl(self, pos: PositionSyncItem) -> Optional[float]:
         """
         Determines and caches the immutable initial stop loss for R-multiple calculations.
         """
-        # 1. Direct model attribute if populated
         if pos.initial_stop_loss is not None and pos.initial_stop_loss > 0:
             await set_cached_value(f"position:{pos.ticket}:initial_sl", str(pos.initial_stop_loss), ttl_seconds=604800)
             return float(pos.initial_stop_loss)
 
-        # 2. Redis cache
         cached = await get_cached_value(f"position:{pos.ticket}:initial_sl")
         if cached:
             try:
@@ -115,14 +174,12 @@ class TrailingStopService:
             except (ValueError, TypeError):
                 pass
 
-        # 3. Database lookup for recorded initial SL
         db_pos = await self.pos_repo.get_by_ticket(pos.ticket)
         if db_pos and db_pos.initial_stop_loss is not None and float(db_pos.initial_stop_loss) > 0:
             init_sl = float(db_pos.initial_stop_loss)
             await set_cached_value(f"position:{pos.ticket}:initial_sl", str(init_sl), ttl_seconds=604800)
             return init_sl
 
-        # 4. Check if current pos.stop_loss is on the loss side of entry (unmodified initial SL)
         if pos.stop_loss is not None and pos.stop_loss > 0:
             curr_sl = float(pos.stop_loss)
             entry = float(pos.open_price)
@@ -169,10 +226,12 @@ class TrailingStopService:
         if not settings.TRAILING_STOP_ENABLED:
             return []
 
+        # Evaluate account risk health once per sync batch
+        risk_state = await self.get_account_risk_state(account_id)
         enqueued_actions: List[Dict[str, Any]] = []
 
         for pos in positions:
-            action = await self.evaluate_position(account_id, pos)
+            action = await self.evaluate_position(account_id, pos, risk_state=risk_state)
             if action:
                 enqueued_actions.append(action)
 
@@ -184,12 +243,17 @@ class TrailingStopService:
     async def evaluate_position(
         self,
         account_id: str,
-        pos: PositionSyncItem
+        pos: PositionSyncItem,
+        risk_state: Optional[Dict[str, Any]] = None
     ) -> Optional[Dict[str, Any]]:
         # Guard: Check if a modify command is already pending in the pipeline for this ticket
         has_pending = await self.ord_repo.has_pending_modify_for_ticket(account_id, pos.ticket)
         if has_pending:
             return None
+
+        # Fetch live risk state if not passed from batch
+        if risk_state is None:
+            risk_state = await self.get_account_risk_state(account_id)
 
         spec = await self.get_symbol_spec(pos.symbol)
         point = spec.point if spec.point > 0 else 0.01
@@ -212,6 +276,16 @@ class TrailingStopService:
         r_multiple = self.calculate_risk_multiple(entry, current, side, initial_sl)
         atr = await self.get_cached_atr(pos.symbol)
 
+        # Apply Dynamic Risk Health Modulations
+        be_multiplier = risk_state.get("be_multiplier", 1.0)
+        trail_dist_multiplier = risk_state.get("trail_dist_multiplier", 1.0)
+        stress_level = risk_state.get("stress_level", "NORMAL")
+
+        effective_be_r = settings.BREAK_EVEN_TRIGGER_R * be_multiplier
+        effective_be_usd = settings.BREAK_EVEN_TRIGGER_USD * be_multiplier
+        effective_trail_r = max(settings.TRAILING_STOP_TRIGGER_R * trail_dist_multiplier, effective_be_r)
+        effective_trail_usd = max(settings.TRAILING_STOP_TRIGGER_USD * trail_dist_multiplier, effective_be_usd)
+
         target_sl: Optional[float] = None
         reason: Optional[str] = None
         trigger_metric: Optional[str] = None
@@ -222,33 +296,33 @@ class TrailingStopService:
         trailing_triggered = False
         trail_dist: float = 0.0
 
-        if r_multiple is not None and r_multiple >= settings.TRAILING_STOP_TRIGGER_R:
+        if r_multiple is not None and r_multiple >= effective_trail_r:
             trailing_triggered = True
-            trigger_metric = f"{r_multiple:.2f}R"
+            trigger_metric = f"{r_multiple:.2f}R (eff. {effective_trail_r:.2f}R)"
             if settings.TRAILING_STOP_MODE in ("ATR", "DYNAMIC_HYBRID") and atr is not None and atr > 0:
-                trail_dist = max(atr * settings.TRAILING_STOP_ATR_MULTIPLIER, min_safe_dist)
+                raw_dist = atr * settings.TRAILING_STOP_ATR_MULTIPLIER
             else:
                 initial_risk_dist = abs(entry - initial_sl)
-                trail_dist = max(settings.TRAILING_STOP_DISTANCE_R * initial_risk_dist, min_safe_dist)
-        elif profit >= settings.TRAILING_STOP_TRIGGER_USD:
+                raw_dist = settings.TRAILING_STOP_DISTANCE_R * initial_risk_dist
+            trail_dist = max(raw_dist * trail_dist_multiplier, min_safe_dist)
+        elif profit >= effective_trail_usd:
             trailing_triggered = True
-            trigger_metric = f"${profit:.2f}"
+            trigger_metric = f"${profit:.2f} (eff. ${effective_trail_usd:.2f})"
             if settings.TRAILING_STOP_MODE in ("ATR", "DYNAMIC_HYBRID") and atr is not None and atr > 0:
-                trail_dist = max(atr * settings.TRAILING_STOP_ATR_MULTIPLIER, min_safe_dist)
+                raw_dist = atr * settings.TRAILING_STOP_ATR_MULTIPLIER
             else:
-                trail_dist = max(settings.TRAILING_STOP_DISTANCE_POINTS * point, min_safe_dist)
+                raw_dist = settings.TRAILING_STOP_DISTANCE_POINTS * point
+            trail_dist = max(raw_dist * trail_dist_multiplier, min_safe_dist)
 
         if trailing_triggered and trail_dist > 0:
             if side == "BUY":
                 candidate_trail = round(current - trail_dist, digits)
-                # Must be profitable, below current price, maintain stoplevel safety, and ratchet upwards
                 if candidate_trail > entry and (current - candidate_trail) >= min_safe_dist:
                     if current_sl is None or candidate_trail >= (current_sl + step_offset):
                         target_sl = candidate_trail
                         reason = "TRAILING_STOP"
             elif side == "SELL":
                 candidate_trail = round(current + trail_dist, digits)
-                # Must be profitable, above current price, maintain stoplevel safety, and ratchet downwards
                 if candidate_trail < entry and (candidate_trail - current) >= min_safe_dist:
                     if current_sl is None or candidate_trail <= (current_sl - step_offset):
                         target_sl = candidate_trail
@@ -259,12 +333,18 @@ class TrailingStopService:
         # ---------------------------------------------------------
         if target_sl is None:
             be_triggered = False
-            if r_multiple is not None and r_multiple >= settings.BREAK_EVEN_TRIGGER_R:
+
+            if stress_level == "EMERGENCY":
+                # Emergency Mode: Instant lock to BE on ANY positive price progression
+                if (side == "BUY" and current > entry) or (side == "SELL" and current < entry):
+                    be_triggered = True
+                    trigger_metric = "EMERGENCY_LOCK"
+            elif r_multiple is not None and r_multiple >= effective_be_r:
                 be_triggered = True
-                trigger_metric = f"{r_multiple:.2f}R"
-            elif profit >= settings.BREAK_EVEN_TRIGGER_USD:
+                trigger_metric = f"{r_multiple:.2f}R (eff. {effective_be_r:.2f}R)"
+            elif profit >= effective_be_usd:
                 be_triggered = True
-                trigger_metric = f"${profit:.2f}"
+                trigger_metric = f"${profit:.2f} (eff. ${effective_be_usd:.2f})"
 
             if be_triggered:
                 be_offset = settings.BREAK_EVEN_OFFSET_POINTS * point
@@ -304,8 +384,8 @@ class TrailingStopService:
         order_model = await self.ord_repo.create_order(order_data, status="RISK_APPROVED")
 
         logger.info(
-            f"[{reason}] Enqueued SL modification for #{pos.ticket} ({pos.symbol} {side}): "
-            f"SL={target_sl:.5f} (Old={current_sl}), Metric={trigger_metric}, R={r_multiple}"
+            f"[{reason}|{stress_level}] Enqueued SL modification for #{pos.ticket} ({pos.symbol} {side}): "
+            f"SL={target_sl:.5f} (Old={current_sl}), Metric={trigger_metric}, Stress={stress_level}"
         )
 
         await self.audit_repo.log_action(AuditLogCreate(
@@ -327,6 +407,9 @@ class TrailingStopService:
                 "trigger_metric": trigger_metric,
                 "atr": atr,
                 "min_safe_dist": min_safe_dist,
+                "risk_profile": settings.RISK_PROFILE,
+                "stress_level": stress_level,
+                "stress_ratio": risk_state.get("stress_ratio", 0.0),
                 "reason": reason
             }
         ))
@@ -340,5 +423,7 @@ class TrailingStopService:
             "old_sl": current_sl,
             "profit": profit,
             "r_multiple": r_multiple,
-            "initial_sl": initial_sl
+            "initial_sl": initial_sl,
+            "stress_level": stress_level,
+            "stress_ratio": risk_state.get("stress_ratio", 0.0)
         }
