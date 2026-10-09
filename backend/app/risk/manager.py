@@ -1,3 +1,4 @@
+import math
 from typing import List, Optional
 from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import settings
@@ -104,7 +105,22 @@ class RiskManager:
             max_allowed_volume=max_allowed_vol
         )
 
-        if lot_size <= 0 and max_allowed_vol > 0:
+        # Margin pre-flight check: ensure required margin does not exceed available free margin
+        free_margin = float(account.free_margin) if account.free_margin is not None else equity
+        leverage = float(account.leverage) if (account.leverage and account.leverage > 0) else 100.0
+        contract_size = float(spec.contract_size) if spec.contract_size > 0 else 100.0
+        margin_per_lot = (contract_size * req.entry_price) / leverage
+
+        if margin_per_lot > 0 and free_margin > 0 and lot_size > 0:
+            max_margin_lots = (free_margin * 0.85) / margin_per_lot
+            if lot_size > max_margin_lots:
+                steps_margin = math.floor(max_margin_lots / spec.lot_step)
+                lot_size = round(steps_margin * spec.lot_step, 4)
+                actual_risk = lot_size * (abs(req.entry_price - req.stop_loss) / spec.tick_size) * spec.tick_value
+                if lot_size < spec.min_lot:
+                    rejections.append(f"Insufficient free margin: requires at least {spec.min_lot} lot (${margin_per_lot * spec.min_lot:.2f} margin), free margin: ${free_margin:.2f}.")
+
+        if lot_size <= 0 and max_allowed_vol > 0 and not rejections:
             rejections.append("Calculated position size is 0.0 or below minimum permissible risk threshold.")
 
         # 8. Verify Sized Exposure Limits
