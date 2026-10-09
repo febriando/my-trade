@@ -18,7 +18,10 @@ from app.models.account import AccountCreate
 from app.models.position import PositionSyncItem
 from app.models.order import OrderCommand
 from app.models.execution import ExecutionCallback
-from app.models.risk import AuditLogCreate
+from app.models.risk import AuditLogCreate, SymbolSpec
+from app.strategies.example_strategy import TrendEmaAtrStrategy
+from app.services.signal_service import SignalService
+import pandas as pd
 
 router = APIRouter(prefix="/bridge", tags=["MT5 Bridge"])
 
@@ -203,3 +206,82 @@ async def record_execution_result(
         "order_id": order.id,
         "ticket": callback.ticket
     }
+
+
+class BarItem(BaseModel):
+    time: str | int
+    open: float
+    high: float
+    low: float
+    close: float
+    volume: float = 100.0
+
+
+class MarketDataPayload(BaseModel):
+    symbol: str
+    timeframe: str = "M15"
+    account_id: str
+    spread_points: float = 15.0
+    point: float = 0.01
+    digits: int = 2
+    tick_size: float = 0.01
+    tick_value: float = 1.0
+    contract_size: float = 100.0
+    min_lot: float = 0.01
+    max_lot: float = 50.0
+    lot_step: float = 0.01
+    bars: List[BarItem]
+
+
+@router.post("/market-data")
+async def analyze_market_data(
+    payload: MarketDataPayload,
+    db: AsyncSession = Depends(get_db),
+    _: str = Depends(verify_bridge_api_key)
+):
+    """
+    Ingest live OHLCV bars from MT5, execute strategy analysis,
+    calculate dynamic ATR Take Profit & Stop Loss, and generate order if signal triggered.
+    """
+    if len(payload.bars) < 25:
+        return {"status": "INSUFFICIENT_BARS", "message": "Need at least 25 bars for EMA/ATR calculation"}
+
+    df = pd.DataFrame([b.model_dump() for b in payload.bars])
+    df["close"] = df["close"].astype(float)
+    df["open"] = df["open"].astype(float)
+    df["high"] = df["high"].astype(float)
+    df["low"] = df["low"].astype(float)
+
+    spec = SymbolSpec(
+        name=payload.symbol,
+        point=payload.point,
+        digits=payload.digits,
+        tick_size=payload.tick_size,
+        tick_value=payload.tick_value,
+        contract_size=payload.contract_size,
+        min_lot=payload.min_lot,
+        max_lot=payload.max_lot,
+        lot_step=payload.lot_step
+    )
+
+    strategy = TrendEmaAtrStrategy(
+        fast_ema=9,
+        slow_ema=21,
+        atr_period=14,
+        atr_sl_mult=1.5,
+        atr_tp_mult=3.0,
+        timeframe=payload.timeframe
+    )
+
+    sig_svc = SignalService(db)
+    result = await sig_svc.evaluate_strategy_and_order(
+        strategy=strategy,
+        symbol=payload.symbol,
+        df=df,
+        account_id=payload.account_id,
+        spec=spec,
+        spread_points=payload.spread_points
+    )
+
+    return result
+

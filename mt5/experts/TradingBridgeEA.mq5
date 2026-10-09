@@ -18,7 +18,9 @@ input string   InpBackendUrl         = "http://127.0.0.1:8000/api/v1/bridge"; //
 input string   InpApiKey             = "mt5-bridge-secret-token-key-2026";    // Secret API Key
 input int      InpHeartbeatSeconds   = 5;                                     // Heartbeat Interval (sec)
 input int      InpPollOrdersSeconds  = 2;                                     // Order Poll Interval (sec)
+input int      InpAnalyzeIntervalSeconds = 15;                                // Market Strategy Analysis Interval (sec)
 input ulong    InpMagicNumber        = 202601;                                // EA Magic Number
+
 input ulong    InpMaxSlippage        = 20;                                    // Deviation / Slippage (pts)
 input bool     InpVerboseLogs        = true;                                  // Verbose Diagnostic Logs
 
@@ -30,6 +32,8 @@ CAccountInfo   m_account;
 ulong          g_last_heartbeat_ms = 0;
 ulong          g_last_order_poll_ms = 0;
 ulong          g_last_position_sync_ms = 0;
+ulong          g_last_market_analysis_ms = 0;
+
 
 // Circular buffer for local duplicate prevention
 string         g_processed_requests[100];
@@ -358,6 +362,57 @@ void PollPendingOrders()
 }
 
 //+------------------------------------------------------------------+
+//| Send Recent Chart Bars to Backend for Automated Strategy Analysis|
+//+------------------------------------------------------------------+
+void SendMarketDataAnalysis()
+{
+   MqlRates rates[];
+   ArraySetAsSeries(rates, true);
+   int copied = CopyRates(_Symbol, _Period, 0, 35, rates);
+   if(copied < 25) return;
+
+   string symbol = _Symbol;
+   string account_id = IntegerToString(m_account.Login());
+   double point = SymbolInfoDouble(symbol, SYMBOL_POINT);
+   int digits = (int)SymbolInfoInteger(symbol, SYMBOL_DIGITS);
+   double tick_size = SymbolInfoDouble(symbol, SYMBOL_TRADE_TICK_SIZE);
+   double tick_value = SymbolInfoDouble(symbol, SYMBOL_TRADE_TICK_VALUE);
+   double contract_size = SymbolInfoDouble(symbol, SYMBOL_TRADE_CONTRACT_SIZE);
+   double min_lot = SymbolInfoDouble(symbol, SYMBOL_VOLUME_MIN);
+   double max_lot = SymbolInfoDouble(symbol, SYMBOL_VOLUME_MAX);
+   double lot_step = SymbolInfoDouble(symbol, SYMBOL_VOLUME_STEP);
+   double spread = (double)SymbolInfoInteger(symbol, SYMBOL_SPREAD);
+
+   string bars_json = "[";
+   // Format chronologically from oldest to newest
+   for(int i = copied - 1; i >= 0; i--)
+   {
+      bars_json += StringFormat(
+         "{\"time\":%d,\"open\":%.5f,\"high\":%.5f,\"low\":%.5f,\"close\":%.5f,\"volume\":%d}",
+         (int)rates[i].time, rates[i].open, rates[i].high, rates[i].low, rates[i].close, rates[i].tick_volume
+      );
+      if(i > 0) bars_json += ",";
+   }
+   bars_json += "]";
+
+   string payload = StringFormat(
+      "{\"symbol\":\"%s\",\"timeframe\":\"%s\",\"account_id\":\"%s\",\"spread_points\":%.1f,\"point\":%.5f,\"digits\":%d,\"tick_size\":%.5f,\"tick_value\":%.5f,\"contract_size\":%.2f,\"min_lot\":%.2f,\"max_lot\":%.2f,\"lot_step\":%.2f,\"bars\":%s}",
+      symbol, EnumToString(_Period), account_id, spread, point, digits, tick_size, tick_value, contract_size, min_lot, max_lot, lot_step, bars_json
+   );
+
+   string response = "";
+   int code = SendHttpRequest("POST", InpBackendUrl + "/market-data", payload, response);
+   if(code == 200 && InpVerboseLogs)
+   {
+      // Log evaluation if trade was triggered
+      if(StringFind(response, "ORDER_CREATED") != -1)
+      {
+         PrintFormat("[STRATEGY] Signal generated & Order placed! %s", response);
+      }
+   }
+}
+
+//+------------------------------------------------------------------+
 //| Expert initialization function                                   |
 //+------------------------------------------------------------------+
 int OnInit()
@@ -420,6 +475,13 @@ void OnTimer()
    {
       PollPendingOrders();
       g_last_order_poll_ms = now_ms;
+   }
+
+   // 4. Periodic Market Strategy Evaluation
+   if(now_ms - g_last_market_analysis_ms >= (ulong)(InpAnalyzeIntervalSeconds * 1000))
+   {
+      SendMarketDataAnalysis();
+      g_last_market_analysis_ms = now_ms;
    }
 }
 
