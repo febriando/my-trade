@@ -1,0 +1,186 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Trading System Operations Console</title>
+    <link rel="stylesheet" href="/static/dashboard.css">
+</head>
+<body>
+    <header class="header">
+        <div class="header-left">
+            <span class="brand-title">BRAIN AI / MT5 TRADING ENGINE</span>
+            <span class="environment-badge">DEMO MODE</span>
+        </div>
+        <div class="header-right">
+            <div class="status-indicator">
+                <span class="dot" id="dot-indicator"></span>
+                <span id="mt5-status-text">MT5: CHECKING</span>
+            </div>
+            <div class="timestamp-display" id="clock-display">UTC --:--:--</div>
+        </div>
+    </header>
+
+    <main class="container">
+        <!-- Metric Cards -->
+        <section class="metrics-grid">
+            <div class="card metric-card">
+                <div class="card-label">ACCOUNT BALANCE</div>
+                <div class="card-value" id="val-balance">$0.00</div>
+                <div class="card-sub" id="sub-account-id">Account: --</div>
+            </div>
+            <div class="card metric-card">
+                <div class="card-label">EQUITY</div>
+                <div class="card-value" id="val-equity">$0.00</div>
+                <div class="card-sub" id="sub-margin">Margin: $0.00</div>
+            </div>
+            <div class="card metric-card">
+                <div class="card-label">FLOATING P/L</div>
+                <div class="card-value" id="val-floating">$0.00</div>
+                <div class="card-sub" id="sub-exposure">Exposure: 0.00 lots</div>
+            </div>
+            <div class="card metric-card">
+                <div class="card-label">RISK STATUS</div>
+                <div class="card-value" id="val-risk">NORMAL</div>
+                <div class="card-sub" id="sub-live-safe">Live Gate: SAFEGUARD LOCKED</div>
+            </div>
+        </section>
+
+        <!-- System Status Bar -->
+        <section class="card status-strip">
+            <div class="status-item">
+                <span class="muted">Broker:</span> <strong id="lbl-broker">MetaQuotes-Demo</strong>
+            </div>
+            <div class="status-item">
+                <span class="muted">Magic:</span> <strong id="lbl-magic">202601</strong>
+            </div>
+            <div class="status-item">
+                <span class="muted">Last Heartbeat:</span> <strong id="lbl-last-hb">Never</strong>
+            </div>
+            <div class="status-item">
+                <span class="muted">Database:</span> <strong class="badge badge-success" id="lbl-db">CONNECTED</strong>
+            </div>
+            <div class="status-item">
+                <span class="muted">Kill Switch:</span> <strong class="badge badge-neutral" id="lbl-kill">STANDBY</strong>
+            </div>
+        </section>
+
+        <!-- Tables Layout -->
+        <div class="tables-layout">
+            <!-- Open Positions -->
+            <section class="card table-card">
+                <div class="card-header">
+                    <h2>Active Positions</h2>
+                    <span class="counter" id="count-positions">0</span>
+                </div>
+                <div class="table-container">
+                    <table id="table-positions">
+                        <thead>
+                            <tr>
+                                <th>Ticket</th>
+                                <th>Symbol</th>
+                                <th>Side</th>
+                                <th>Volume</th>
+                                <th>Open Price</th>
+                                <th>Current</th>
+                                <th>SL</th>
+                                <th>TP</th>
+                                <th>P/L ($)</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            <tr><td colspan="9" class="empty-state">No open positions</td></tr>
+                        </tbody>
+                    </table>
+                </div>
+            </section>
+
+            <!-- Active Orders -->
+            <section class="card table-card">
+                <div class="card-header">
+                    <h2>Recent Orders Lifecycle</h2>
+                    <span class="counter" id="count-orders">0</span>
+                </div>
+                <div class="table-container">
+                    <table id="table-orders">
+                        <thead>
+                            <tr>
+                                <th>Created</th>
+                                <th>Key</th>
+                                <th>Symbol</th>
+                                <th>Side</th>
+                                <th>Volume</th>
+                                <th>Status</th>
+                                <th>Notes</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            <tr><td colspan="7" class="empty-state">No order history</td></tr>
+                        </tbody>
+                    </table>
+                </div>
+            </section>
+        </div>
+
+        <!-- Signals & Risk Log -->
+        <div class="tables-layout">
+            <!-- Strategy Signals -->
+            <section class="card table-card">
+                <div class="card-header">
+                    <h2>Recent Strategy Signals</h2>
+                    <span class="counter" id="count-signals">0</span>
+                </div>
+                <div class="table-container">
+                    <table id="table-signals">
+                        <thead>
+                            <tr>
+                                <th>Time</th>
+                                <th>Strategy</th>
+                                <th>Symbol</th>
+                                <th>Direction</th>
+                                <th>Entry</th>
+                                <th>SL</th>
+                                <th>TP</th>
+                                <th>Status</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            <tr><td colspan="8" class="empty-state">No signals emitted</td></tr>
+                        </tbody>
+                    </table>
+                </div>
+            </section>
+
+            <!-- Risk Events -->
+            <section class="card table-card">
+                <div class="card-header">
+                    <h2>Risk Audit Events</h2>
+                    <span class="counter" id="count-risk-events">0</span>
+                </div>
+                <div class="table-container">
+                    <table id="table-risk">
+                        <thead>
+                            <tr>
+                                <th>Timestamp</th>
+                                <th>Rule</th>
+                                <th>Severity</th>
+                                <th>Description</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            <tr><td colspan="4" class="empty-state">No risk violations recorded</td></tr>
+                        </tbody>
+                    </table>
+                </div>
+            </section>
+        </div>
+    </main>
+
+    <footer class="footer">
+        <div>MT5 Automated Trading System &bull; Production Architecture</div>
+        <div>Fail-Closed Safety &bull; Idempotent Execution &bull; ISO 8601 UTC</div>
+    </footer>
+
+    <script src="/static/dashboard.js"></script>
+</body>
+</html>
