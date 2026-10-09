@@ -32,16 +32,29 @@ async function updateDashboard() {
             const risk = await riskRes.json();
             const riskEl = document.getElementById("val-risk");
             const killBadge = document.getElementById("lbl-kill");
+            const riskDesc = document.getElementById("sub-risk-desc");
+
+            const activeProfile = risk.risk_profile ? risk.risk_profile.name : "NORMAL";
             if (risk.emergency_stop_engaged) {
                 riskEl.textContent = "HALTED";
                 riskEl.style.color = "var(--color-danger)";
                 killBadge.textContent = "ENGAGED";
                 killBadge.className = "badge badge-danger";
             } else {
-                riskEl.textContent = "NORMAL";
-                riskEl.style.color = "var(--text-primary)";
+                riskEl.textContent = activeProfile;
+                if (activeProfile === "LOW") {
+                    riskEl.style.color = "var(--color-success)";
+                } else if (activeProfile === "HIGH") {
+                    riskEl.style.color = "var(--color-danger)";
+                } else {
+                    riskEl.style.color = "#3b82f6";
+                }
                 killBadge.textContent = "STANDBY";
                 killBadge.className = "badge badge-neutral";
+            }
+
+            if (riskDesc && risk.risk_profile) {
+                riskDesc.textContent = `Risk: ${(risk.limits.max_risk_per_trade_pct * 100).toFixed(1)}% | Max Loss: ${(risk.limits.max_daily_loss_pct * 100).toFixed(1)}%`;
             }
 
             // Update risk events
@@ -230,6 +243,23 @@ async function triggerBreakEven(ticket) {
         await updateDashboard();
     } catch (e) {
         alert("Error requesting Break-Even: " + e.message);
+    }
+}
+
+// Switch risk profile mode (LOW, NORMAL, HIGH)
+async function switchRiskMode(mode) {
+    if (!confirm(`Switch risk profile to ${mode}?`)) return;
+    try {
+        const res = await fetch(`/api/v1/risk/profile?mode=${mode}`, { method: "POST" });
+        const data = await res.json();
+        if (res.ok) {
+            alert(`Risk profile switched to ${data.profile.label}`);
+        } else {
+            alert("Failed to switch risk profile: " + (data.detail || data.message));
+        }
+        await updateDashboard();
+    } catch (e) {
+        alert("Error switching risk mode: " + e.message);
     }
 }
 

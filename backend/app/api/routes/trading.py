@@ -252,10 +252,14 @@ async def list_signals(
 async def get_risk_status(
     db: AsyncSession = Depends(get_db)
 ):
+    from app.risk.profiles import get_current_risk_profile, RISK_PROFILES
     audit_repo = AuditRepository(db)
     recent_events = await audit_repo.get_recent_risk_events(limit=10)
+    current_prof = get_current_risk_profile()
 
     return {
+        "risk_profile": current_prof.to_dict(),
+        "available_profiles": {k: v.to_dict() for k, v in RISK_PROFILES.items()},
         "emergency_stop_engaged": settings.RISK_EMERGENCY_STOP,
         "trading_mode": settings.TRADING_MODE,
         "live_trading_enabled": settings.LIVE_TRADING_ENABLED,
@@ -267,6 +271,8 @@ async def get_risk_status(
             "max_exposure_per_symbol": settings.RISK_MAX_EXPOSURE_PER_SYMBOL,
             "max_total_exposure": settings.RISK_MAX_TOTAL_EXPOSURE,
             "max_spread_points": settings.RISK_MAX_SPREAD_POINTS,
+            "break_even_trigger_usd": settings.BREAK_EVEN_TRIGGER_USD,
+            "trailing_stop_distance_points": settings.TRAILING_STOP_DISTANCE_POINTS
         },
         "recent_breaches": [
             {
@@ -277,6 +283,33 @@ async def get_risk_status(
             }
             for e in recent_events
         ]
+    }
+
+
+@router.post("/risk/profile")
+async def set_risk_profile(
+    mode: str = Query(..., description="Target risk profile: LOW, NORMAL, or HIGH"),
+    db: AsyncSession = Depends(get_db)
+):
+    from app.risk.profiles import apply_risk_profile
+    try:
+        profile = apply_risk_profile(mode)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+    audit_repo = AuditRepository(db)
+    await audit_repo.log_risk_event(RiskEventCreate(
+        rule_name="RISK_PROFILE_SWITCH",
+        severity="INFO",
+        description=f"Risk profile changed to {profile.name} ({profile.label})",
+        context=profile.to_dict()
+    ))
+    await db.commit()
+
+    return {
+        "status": "SUCCESS",
+        "message": f"Risk profile switched to {profile.name}",
+        "profile": profile.to_dict()
     }
 
 

@@ -60,6 +60,7 @@ class Settings(BaseSettings):
     REDIS_PASSWORD: str | None = None
 
     # Risk Management Constraints
+    RISK_PROFILE: Literal["LOW", "NORMAL", "HIGH"] = "NORMAL"
     RISK_MAX_RISK_PER_TRADE_PCT: float = 0.01
     RISK_MAX_DAILY_LOSS_PCT: float = 0.03
     RISK_MAX_WEEKLY_LOSS_PCT: float = 0.06
