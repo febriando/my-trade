@@ -8,7 +8,7 @@ class OrderBase(BaseModel):
     idempotency_key: str
     symbol: str
     side: Literal["BUY", "SELL"]
-    order_type: Literal["MARKET", "LIMIT", "STOP"] = "MARKET"
+    order_type: Literal["MARKET", "LIMIT", "STOP", "MODIFY"] = "MARKET"
     requested_volume: float = Field(..., gt=0.0)
     stop_loss: float
     take_profit: float

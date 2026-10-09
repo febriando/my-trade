@@ -24,6 +24,7 @@ from app.models.risk import AuditLogCreate, SymbolSpec
 from app.strategies.example_strategy import TrendEmaAtrStrategy
 from app.services.signal_service import SignalService
 from app.services.order_service import OrderService
+from app.services.trailing_stop_service import TrailingStopService
 import pandas as pd
 
 router = APIRouter(prefix="/bridge", tags=["MT5 Bridge"])
@@ -111,11 +112,16 @@ async def sync_positions(
 
     await db.commit()
 
+    # Dynamic Break-Even & Trailing Stop Evaluation
+    trailing_svc = TrailingStopService(db)
+    trailing_actions = await trailing_svc.evaluate_and_enqueue(payload.account_id, payload.positions)
+
     return {
         "status": "SYNCHRONIZED",
         "reconciliation_status": "MATCH",
         "active_positions_count": len(payload.positions),
         "closed_reconciled_count": len(closed_tickets),
+        "trailing_actions_count": len(trailing_actions),
         "discrepancies": []
     }
 
@@ -131,9 +137,17 @@ async def get_pending_orders(
     
     commands: List[OrderCommand] = []
     for ord_model in pending_models:
-        cmd_type = "POSITION_CLOSE" if (ord_model.comment and ord_model.comment.startswith("CLOSE:")) else "ORDER_SEND"
+        cmd_type = "ORDER_SEND"
         ticket_val = None
-        if cmd_type == "POSITION_CLOSE":
+
+        if ord_model.comment and ord_model.comment.startswith("MODIFY:"):
+            cmd_type = "POSITION_MODIFY"
+            try:
+                ticket_val = int(ord_model.comment.split("MODIFY:")[1])
+            except Exception:
+                pass
+        elif ord_model.comment and ord_model.comment.startswith("CLOSE:"):
+            cmd_type = "POSITION_CLOSE"
             try:
                 ticket_val = int(ord_model.comment.split("CLOSE:")[1])
             except Exception:
@@ -185,8 +199,12 @@ async def record_execution_result(
         return {"status": "ALREADY_FILLED", "order_status": "FILLED"}
 
     new_status = callback.status
-    if callback.status in ("FILLED", "CLOSED"):
-        if callback.status == "CLOSED" or (order.comment and order.comment.startswith("CLOSE:")):
+    if callback.status in ("FILLED", "CLOSED", "MODIFIED"):
+        if callback.status == "MODIFIED" or (order.comment and order.comment.startswith("MODIFY:")):
+            if callback.ticket:
+                await pos_repo.update_stop_loss(callback.ticket, callback.stop_loss, callback.take_profit)
+            await ord_repo.update_status(order.id, status="FILLED")
+        elif callback.status == "CLOSED" or (order.comment and order.comment.startswith("CLOSE:")):
             if callback.ticket:
                 await pos_repo.mark_closed(callback.ticket)
             await ord_repo.update_status(order.id, status="FILLED", filled_volume=callback.volume)

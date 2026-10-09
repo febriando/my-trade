@@ -82,7 +82,10 @@ async function updateDashboard() {
                             ${p.profit >= 0 ? '+' : ''}${p.profit.toFixed(2)}
                         </td>
                         <td>
-                            <button onclick="closePosition(${p.ticket})" style="padding: 3px 8px; font-size: 11px; font-weight: 700; background: #dc2626; color: #fff; border: 1px solid #b91c1c; border-radius: 3px; cursor: pointer;">CLOSE</button>
+                            <div style="display:flex; gap:4px;">
+                                <button onclick="triggerBreakEven(${p.ticket})" title="Ratchet SL to Break-Even" style="padding: 3px 7px; font-size: 11px; font-weight: 700; background: #2563eb; color: #fff; border: 1px solid #1d4ed8; border-radius: 3px; cursor: pointer;">BE</button>
+                                <button onclick="closePosition(${p.ticket})" style="padding: 3px 7px; font-size: 11px; font-weight: 700; background: #dc2626; color: #fff; border: 1px solid #b91c1c; border-radius: 3px; cursor: pointer;">CLOSE</button>
+                            </div>
                         </td>
                     </tr>
                 `).join("");
@@ -210,6 +213,23 @@ async function closeAllPositions() {
         await updateDashboard();
     } catch (e) {
         alert("Error closing positions: " + e.message);
+    }
+}
+
+// Trigger manual Break-Even lock
+async function triggerBreakEven(ticket) {
+    if (!confirm(`Ratchet Stop Loss to Break-Even for ticket #${ticket}?`)) return;
+    try {
+        const res = await fetch(`/api/v1/positions/${ticket}/break-even`, { method: "POST" });
+        const data = await res.json();
+        if (res.ok) {
+            alert(data.message || `Break-Even queued for ticket #${ticket}`);
+        } else {
+            alert("Break-Even failed: " + (data.detail || JSON.stringify(data)));
+        }
+        await updateDashboard();
+    } catch (e) {
+        alert("Error requesting Break-Even: " + e.message);
     }
 }
 

@@ -102,6 +102,63 @@ async def close_position_by_ticket(
     }
 
 
+@router.post("/positions/{ticket}/break-even")
+async def trigger_manual_break_even(
+    ticket: int,
+    account_id: Optional[str] = None,
+    db: AsyncSession = Depends(get_db)
+):
+    target_id = account_id or settings.MT5_ACCOUNT_ID
+    pos_repo = PositionRepository(db)
+    pos = await pos_repo.get_by_ticket(ticket)
+    if not pos or pos.is_closed:
+        raise HTTPException(status_code=404, detail=f"Active position with ticket {ticket} not found.")
+
+    from app.services.trailing_stop_service import TrailingStopService
+    trailing_svc = TrailingStopService(db)
+    spec = await trailing_svc.get_symbol_spec(pos.symbol)
+    point = spec.point if spec.point > 0 else 0.01
+
+    entry = float(pos.open_price)
+    current = float(pos.current_price)
+    side = pos.side.upper()
+    be_offset = settings.BREAK_EVEN_OFFSET_POINTS * point
+
+    if side == "BUY":
+        target_sl = round(entry + be_offset, spec.digits)
+        if target_sl >= current:
+            raise HTTPException(status_code=400, detail="Cannot lock Break-Even: current price is below BE level.")
+    else:
+        target_sl = round(entry - be_offset, spec.digits)
+        if target_sl <= current:
+            raise HTTPException(status_code=400, detail="Cannot lock Break-Even: current price is above BE level.")
+
+    ord_repo = OrderRepository(db)
+    idemp_key = f"MANUAL-BE-{ticket}-{uuid.uuid4().hex[:8]}"
+    order_in = OrderCreate(
+        account_id=target_id,
+        idempotency_key=idemp_key,
+        symbol=pos.symbol,
+        side=pos.side,
+        order_type="MODIFY",
+        requested_volume=float(pos.volume),
+        stop_loss=target_sl,
+        take_profit=float(pos.take_profit or 0.0),
+        magic_number=pos.magic_number,
+        comment=f"MODIFY:{ticket}"
+    )
+    order = await ord_repo.create_order(order_in, status="RISK_APPROVED")
+    await db.commit()
+
+    return {
+        "status": "BE_COMMAND_QUEUED",
+        "ticket": ticket,
+        "target_sl": target_sl,
+        "order_id": order.id,
+        "message": f"Break-Even command for ticket {ticket} queued (New SL: {target_sl})."
+    }
+
+
 @router.post("/positions/close-all")
 async def close_all_open_positions(
     account_id: Optional[str] = None,

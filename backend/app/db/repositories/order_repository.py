@@ -47,6 +47,18 @@ class OrderRepository(BaseRepository[OrderModel]):
         result = await self.session.execute(stmt)
         return list(result.scalars().all())
 
+    async def has_pending_modify_for_ticket(self, account_id: str, ticket: int) -> bool:
+        stmt = (
+            select(OrderModel)
+            .where(
+                OrderModel.account_id == account_id,
+                OrderModel.comment == f"MODIFY:{ticket}",
+                OrderModel.status.in_(["RISK_APPROVED", "SENT"])
+            )
+        )
+        result = await self.session.execute(stmt)
+        return result.scalars().first() is not None
+
     async def get_recent_orders(self, limit: int = 50) -> List[OrderModel]:
         stmt = select(OrderModel).order_by(desc(OrderModel.created_at)).limit(limit)
         result = await self.session.execute(stmt)

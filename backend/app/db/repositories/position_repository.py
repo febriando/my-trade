@@ -75,3 +75,13 @@ class PositionRepository(BaseRepository[PositionModel]):
             await self.session.flush()
             await self.session.refresh(pos)
         return pos
+
+    async def update_stop_loss(self, ticket: int, stop_loss: float, take_profit: Optional[float] = None) -> Optional[PositionModel]:
+        pos = await self.get_by_ticket(ticket)
+        if pos:
+            pos.stop_loss = stop_loss
+            if take_profit is not None:
+                pos.take_profit = take_profit
+            await self.session.flush()
+            await self.session.refresh(pos)
+        return pos
