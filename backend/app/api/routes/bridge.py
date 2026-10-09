@@ -300,13 +300,16 @@ async def analyze_market_data(
         lot_step=payload.lot_step
     )
 
+    tf_clean = payload.timeframe.replace("PERIOD_", "") if payload.timeframe.startswith("PERIOD_") else payload.timeframe
+
     strategy = TrendEmaAtrStrategy(
-        fast_ema=9,
+        fast_ema=8,
         slow_ema=21,
+        baseline_ema=50,
         atr_period=14,
-        atr_sl_mult=1.5,
-        atr_tp_mult=3.0,
-        timeframe=payload.timeframe
+        atr_sl_mult=2.5,
+        atr_tp_mult=4.5,
+        timeframe=tf_clean
     )
 
     sig_svc = SignalService(db)

@@ -21,6 +21,10 @@ input int      InpPollOrdersSeconds  = 2;                                     //
 input int      InpAnalyzeIntervalSeconds = 15;                                // Market Strategy Analysis Interval (sec)
 input ulong    InpMagicNumber        = 202601;                                // EA Magic Number
 
+input group "=== Strategy Execution Settings ==="
+input ENUM_TIMEFRAMES InpStrategyTimeframe = PERIOD_M15;                      // Strategy Analysis Timeframe
+input int      InpBarsToAnalyze      = 100;                                   // Historical Bars for Technical Warmup
+
 input ulong    InpMaxSlippage        = 20;                                    // Deviation / Slippage (pts)
 input bool     InpVerboseLogs        = true;                                  // Verbose Diagnostic Logs
 
@@ -416,10 +420,11 @@ void PollPendingOrders()
 //+------------------------------------------------------------------+
 void SendMarketDataAnalysis()
 {
+   ENUM_TIMEFRAMES tf = (InpStrategyTimeframe == PERIOD_CURRENT) ? _Period : InpStrategyTimeframe;
    MqlRates rates[];
    ArraySetAsSeries(rates, true);
-   int copied = CopyRates(_Symbol, _Period, 0, 35, rates);
-   if(copied < 25) return;
+   int copied = CopyRates(_Symbol, tf, 0, InpBarsToAnalyze, rates);
+   if(copied < 35) return;
 
    string symbol = _Symbol;
    string account_id = IntegerToString(m_account.Login());
@@ -447,7 +452,7 @@ void SendMarketDataAnalysis()
 
    string payload = StringFormat(
       "{\"symbol\":\"%s\",\"timeframe\":\"%s\",\"account_id\":\"%s\",\"spread_points\":%.1f,\"point\":%.5f,\"digits\":%d,\"tick_size\":%.5f,\"tick_value\":%.5f,\"contract_size\":%.2f,\"min_lot\":%.2f,\"max_lot\":%.2f,\"lot_step\":%.2f,\"bars\":%s}",
-      symbol, EnumToString(_Period), account_id, spread, point, digits, tick_size, tick_value, contract_size, min_lot, max_lot, lot_step, bars_json
+      symbol, EnumToString(tf), account_id, spread, point, digits, tick_size, tick_value, contract_size, min_lot, max_lot, lot_step, bars_json
    );
 
    string response = "";

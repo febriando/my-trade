@@ -57,7 +57,7 @@ def main():
     df = generate_synthetic_gold_data(bars=1200)
     train_df, val_df, test_df = BacktestEngine.train_val_test_split(df, 0.6, 0.2)
 
-    strategy = TrendEmaAtrStrategy(fast_ema=9, slow_ema=21, atr_period=14, atr_sl_mult=1.5, atr_tp_mult=3.0)
+    strategy = TrendEmaAtrStrategy(fast_ema=8, slow_ema=21, baseline_ema=50, atr_period=14, atr_sl_mult=2.5, atr_tp_mult=4.5)
     engine = BacktestEngine(symbol="XAUUSD", spec=spec, initial_balance=10000.0, risk_pct=0.01)
 
     print(f"Data Split: Train={len(train_df)} | Validation={len(val_df)} | Out-of-Sample Test={len(test_df)}")
