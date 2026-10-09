@@ -13,6 +13,8 @@ class SymbolSpec(BaseModel):
     min_lot: float = 0.01
     max_lot: float = 100.0
     lot_step: float = 0.01
+    stops_level: int = 0
+    spread_points: float = 0.0
 
 
 class RiskEvaluationRequest(BaseModel):

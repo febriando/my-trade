@@ -74,11 +74,17 @@ class Settings(BaseSettings):
 
     # Trailing Stop & Break-Even Safeguards
     TRAILING_STOP_ENABLED: bool = True
-    BREAK_EVEN_TRIGGER_USD: float = 1.00
+    TRAILING_STOP_MODE: Literal["DYNAMIC_HYBRID", "R_MULTIPLE", "ATR", "STATIC_POINTS"] = "DYNAMIC_HYBRID"
+    BREAK_EVEN_TRIGGER_R: float = 1.0
     BREAK_EVEN_OFFSET_POINTS: float = 5.0
+    BREAK_EVEN_TRIGGER_USD: float = 1.00
+    TRAILING_STOP_TRIGGER_R: float = 1.5
+    TRAILING_STOP_DISTANCE_R: float = 1.0
+    TRAILING_STOP_ATR_MULTIPLIER: float = 2.0
     TRAILING_STOP_TRIGGER_USD: float = 2.00
     TRAILING_STOP_DISTANCE_POINTS: float = 100.0
     TRAILING_STOP_STEP_POINTS: float = 25.0
+    TRAILING_STOP_MIN_DISTANCE_POINTS: float = 15.0
 
     # Logging
     LOG_LEVEL: str = "INFO"

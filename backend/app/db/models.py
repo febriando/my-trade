@@ -145,6 +145,7 @@ class PositionModel(Base):
     current_price = Column(Numeric(18, 6), nullable=False)
     stop_loss = Column(Numeric(18, 6), nullable=True)
     take_profit = Column(Numeric(18, 6), nullable=True)
+    initial_stop_loss = Column(Numeric(18, 6), nullable=True)
     profit = Column(Numeric(18, 4), nullable=False, default=0.0)
     magic_number = Column(Integer, nullable=False, default=0)
     is_closed = Column(Boolean, nullable=False, default=False)

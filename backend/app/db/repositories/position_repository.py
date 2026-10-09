@@ -40,6 +40,7 @@ class PositionRepository(BaseRepository[PositionModel]):
                 except ValueError:
                     pass
 
+            initial_sl = item.initial_stop_loss or item.stop_loss
             pos = PositionModel(
                 account_id=account_id,
                 ticket=item.ticket,
@@ -50,6 +51,7 @@ class PositionRepository(BaseRepository[PositionModel]):
                 current_price=item.current_price,
                 stop_loss=item.stop_loss,
                 take_profit=item.take_profit,
+                initial_stop_loss=initial_sl,
                 profit=item.profit,
                 magic_number=item.magic_number,
                 is_closed=False,
@@ -57,6 +59,8 @@ class PositionRepository(BaseRepository[PositionModel]):
             )
             self.session.add(pos)
         else:
+            if pos.initial_stop_loss is None:
+                pos.initial_stop_loss = item.initial_stop_loss or item.stop_loss
             pos.current_price = item.current_price
             pos.profit = item.profit
             pos.stop_loss = item.stop_loss

@@ -13,6 +13,7 @@ class PositionBase(BaseModel):
     current_price: float
     stop_loss: float | None = None
     take_profit: float | None = None
+    initial_stop_loss: float | None = None
     profit: float = 0.0
     magic_number: int = 0
 
@@ -30,6 +31,7 @@ class PositionSyncItem(BaseModel):
     current_price: float
     stop_loss: float | None = None
     take_profit: float | None = None
+    initial_stop_loss: float | None = None
     profit: float = 0.0
     magic_number: int = 0
     open_time: datetime | str | None = None
