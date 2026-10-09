@@ -317,6 +317,28 @@ void ExecuteOrderCommand(const string order_json)
       return;
    }
 
+   if(command == "POSITION_MODIFY")
+   {
+      ulong ticket_to_mod = (ulong)ExtractJsonDouble(order_json, "ticket");
+      PrintFormat("[DISPATCH] Modifying position ticket %I64u on %s (New SL: %.5f, New TP: %.5f)", ticket_to_mod, symbol, sl, tp);
+      bool modded = m_trade.PositionModify(ticket_to_mod, sl, tp);
+      uint retcode = m_trade.ResultRetcode();
+      MarkRequestProcessed(req_id);
+
+      if(modded && (retcode == TRADE_RETCODE_DONE || retcode == TRADE_RETCODE_PLACED))
+      {
+         PrintFormat("[MODIFIED] Position %I64u modified successfully! SL: %.5f, TP: %.5f", ticket_to_mod, sl, tp);
+         SendExecutionCallback(req_id, idemp_key, "MODIFIED", retcode, ticket_to_mod, symbol, side, volume, 0.0, sl, tp, "");
+      }
+      else
+      {
+         string err = StringFormat("Position modify failed: [%u] %s", retcode, GetRetcodeDescription(retcode));
+         PrintFormat("[REJECTED] %s", err);
+         SendExecutionCallback(req_id, idemp_key, "REJECTED", retcode, ticket_to_mod, symbol, side, volume, 0.0, sl, tp, err);
+      }
+      return;
+   }
+
    PrintFormat("[DISPATCH] Received %s %s %.2f lots on %s (SL: %.5f, TP: %.5f)", side, command, volume, symbol, sl, tp);
 
    m_trade.SetExpertMagicNumber(InpMagicNumber);
@@ -491,8 +513,9 @@ void OnTimer()
       g_last_heartbeat_ms = now_ms;
    }
 
-   // 2. Periodic Position Synchronization
-   if(now_ms - g_last_position_sync_ms >= (ulong)(InpHeartbeatSeconds * 2000))
+   // 2. Periodic Position Synchronization (Fast 1s sync when positions are active)
+   ulong sync_interval = (PositionsTotal() > 0) ? 1000 : (ulong)(InpHeartbeatSeconds * 1000);
+   if(now_ms - g_last_position_sync_ms >= sync_interval)
    {
       SyncPositions();
       g_last_position_sync_ms = now_ms;
@@ -523,5 +546,12 @@ void OnTick()
    {
       PollPendingOrders();
       g_last_order_poll_ms = now_ms;
+   }
+
+   // Fast live tick position sync (1s throttle) when active positions exist
+   if(PositionsTotal() > 0 && (now_ms - g_last_position_sync_ms >= 1000))
+   {
+      SyncPositions();
+      g_last_position_sync_ms = now_ms;
    }
 }

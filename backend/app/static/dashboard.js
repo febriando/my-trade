@@ -148,9 +148,9 @@ setInterval(() => {
     document.getElementById("clock-display").textContent = new Date().toUTCString().replace("GMT", "UTC");
 }, 1000);
 
-// Auto-refresh interval (every 2.5s)
+// Auto-refresh interval (every 1s for real-time profit tracking)
 updateDashboard();
-setInterval(updateDashboard, 2500);
+setInterval(updateDashboard, 1000);
 
 // Interactive manual test trade trigger
 async function triggerTestTrade(side) {
