@@ -63,15 +63,22 @@
             <div class="status-item">
                 <span class="muted">Kill Switch:</span> <strong class="badge badge-neutral" id="lbl-kill">STANDBY</strong>
             </div>
+            <div class="status-item" style="margin-left: auto; display: flex; gap: 8px;">
+                <button id="btn-test-buy" onclick="triggerTestTrade('BUY')" style="padding: 6px 14px; font-size: 11px; font-weight: 700; letter-spacing: 0.5px; cursor: pointer; background: #2563eb; color: #fff; border: 1px solid #1d4ed8; border-radius: 4px; text-transform: uppercase;">TEST BUY (GOLD)</button>
+                <button id="btn-test-sell" onclick="triggerTestTrade('SELL')" style="padding: 6px 14px; font-size: 11px; font-weight: 700; letter-spacing: 0.5px; cursor: pointer; background: #dc2626; color: #fff; border: 1px solid #b91c1c; border-radius: 4px; text-transform: uppercase;">TEST SELL (GOLD)</button>
+            </div>
         </section>
 
         <!-- Tables Layout -->
         <div class="tables-layout">
             <!-- Open Positions -->
             <section class="card table-card">
-                <div class="card-header">
-                    <h2>Active Positions</h2>
-                    <span class="counter" id="count-positions">0</span>
+                <div class="card-header" style="display: flex; align-items: center; justify-content: space-between;">
+                    <div style="display: flex; align-items: center; gap: 8px;">
+                        <h2>Active Positions</h2>
+                        <span class="counter" id="count-positions">0</span>
+                    </div>
+                    <button id="btn-close-all" onclick="closeAllPositions()" style="padding: 5px 12px; font-size: 11px; font-weight: 700; background: #dc2626; color: #fff; border: 1px solid #b91c1c; border-radius: 4px; cursor: pointer; text-transform: uppercase;">CLOSE ALL</button>
                 </div>
                 <div class="table-container">
                     <table id="table-positions">
@@ -86,10 +93,11 @@
                                 <th>SL</th>
                                 <th>TP</th>
                                 <th>P/L ($)</th>
+                                <th>Action</th>
                             </tr>
                         </thead>
                         <tbody>
-                            <tr><td colspan="9" class="empty-state">No open positions</td></tr>
+                            <tr><td colspan="10" class="empty-state">No open positions</td></tr>
                         </tbody>
                     </table>
                 </div>
@@ -181,6 +189,6 @@
         <div>Fail-Closed Safety &bull; Idempotent Execution &bull; ISO 8601 UTC</div>
     </footer>
 
-    <script src="/static/dashboard.js"></script>
+    <script src="/static/dashboard.js?v=2.1"></script>
 </body>
 </html>

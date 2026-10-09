@@ -1,35 +1,52 @@
+import time
 from typing import Optional
 import redis.asyncio as aioredis
 from app.core.config import settings
 from app.core.logging import logger
 
 _redis_client: Optional[aioredis.Redis] = None
+_redis_last_check_time: float = 0.0
+_redis_available: bool = False
 _in_memory_cache: dict[str, str] = {}
 
 
 async def get_redis_client() -> Optional[aioredis.Redis]:
-    global _redis_client
-    if _redis_client is None:
-        try:
-            _redis_client = aioredis.from_url(
-                settings.REDIS_URL,
-                decode_responses=True,
-                socket_connect_timeout=2.0,
-                socket_timeout=2.0
-            )
-            # Test connectivity
-            await _redis_client.ping()
-        except Exception as e:
+    global _redis_client, _redis_last_check_time, _redis_available
+    now = time.time()
+    
+    if _redis_client is not None and _redis_available:
+        return _redis_client
+        
+    if not _redis_available and (now - _redis_last_check_time < 30.0):
+        return None
+        
+    _redis_last_check_time = now
+    try:
+        client = aioredis.from_url(
+            settings.REDIS_URL,
+            decode_responses=True,
+            socket_connect_timeout=0.5,
+            socket_timeout=0.5
+        )
+        await client.ping()
+        _redis_client = client
+        _redis_available = True
+        logger.info(f"Connected to Redis at {settings.REDIS_URL}")
+        return _redis_client
+    except Exception as e:
+        if _redis_available or (_redis_last_check_time == now and _redis_client is not None):
             logger.warning(f"Redis unavailable at {settings.REDIS_URL}: {e}. Operating with in-memory fallback.")
-            _redis_client = None
-    return _redis_client
+        _redis_available = False
+        _redis_client = None
+        return None
 
 
 async def close_redis_client() -> None:
-    global _redis_client
+    global _redis_client, _redis_available
     if _redis_client:
         await _redis_client.close()
         _redis_client = None
+        _redis_available = False
 
 
 async def check_redis_health() -> bool:

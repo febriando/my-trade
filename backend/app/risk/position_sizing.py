@@ -15,7 +15,8 @@ class PositionSizer:
         risk_pct: float,
         entry_price: float,
         stop_loss: float,
-        spec: SymbolSpec
+        spec: SymbolSpec,
+        max_allowed_volume: float | None = None
     ) -> tuple[float, float]:
         """
         Calculates position volume.
@@ -49,6 +50,14 @@ class PositionSizer:
         # Round down to nearest lot_step to never exceed risk threshold
         steps = math.floor(raw_lot / spec.lot_step)
         quantized_lot = round(steps * spec.lot_step, 4)
+
+        # Apply maximum allowed exposure cap if configured (firm-wide or symbol limit)
+        if max_allowed_volume is not None:
+            if max_allowed_volume <= 0:
+                return 0.0, 0.0
+            if quantized_lot > max_allowed_volume:
+                steps_capped = math.floor(max_allowed_volume / spec.lot_step)
+                quantized_lot = round(steps_capped * spec.lot_step, 4)
 
         # Apply broker min and max boundaries
         if quantized_lot < spec.min_lot:

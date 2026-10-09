@@ -186,8 +186,8 @@ void SyncPositions()
 
       string side = (m_position.PositionType() == POSITION_TYPE_BUY) ? "BUY" : "SELL";
       positions_json += StringFormat(
-         "{\"ticket\":%d,\"symbol\":\"%s\",\"side\":\"%s\",\"volume\":%.2f,\"open_price\":%.5f,\"current_price\":%.5f,\"stop_loss\":%.5f,\"take_profit\":%.5f,\"profit\":%.2f,\"magic_number\":%d}",
-         (int)m_position.Ticket(),
+         "{\"ticket\":%I64u,\"symbol\":\"%s\",\"side\":\"%s\",\"volume\":%.2f,\"open_price\":%.5f,\"current_price\":%.5f,\"stop_loss\":%.5f,\"take_profit\":%.5f,\"profit\":%.2f,\"magic_number\":%d}",
+         m_position.Ticket(),
          m_position.Symbol(),
          side,
          m_position.Volume(),
@@ -233,9 +233,9 @@ void SendExecutionCallback(
 {
    string account_id = IntegerToString(m_account.Login());
    string payload = StringFormat(
-      "{\"request_id\":\"%s\",\"idempotency_key\":\"%s\",\"account_id\":\"%s\",\"status\":\"%s\",\"retcode\":%u,\"retcode_description\":\"%s\",\"ticket\":%d,\"symbol\":\"%s\",\"side\":\"%s\",\"volume\":%.2f,\"price\":%.5f,\"stop_loss\":%.5f,\"take_profit\":%.5f,\"error_message\":\"%s\"}",
+      "{\"request_id\":\"%s\",\"idempotency_key\":\"%s\",\"account_id\":\"%s\",\"status\":\"%s\",\"retcode\":%u,\"retcode_description\":\"%s\",\"ticket\":%I64u,\"symbol\":\"%s\",\"side\":\"%s\",\"volume\":%.2f,\"price\":%.5f,\"stop_loss\":%.5f,\"take_profit\":%.5f,\"error_message\":\"%s\"}",
       req_id, idemp_key, account_id, status_val, retcode, GetRetcodeDescription(retcode),
-      (int)ticket, symbol, side, volume, price, sl, tp, err_msg
+      ticket, symbol, side, volume, price, sl, tp, err_msg
    );
 
    string response = "";
@@ -289,6 +289,34 @@ void ExecuteOrderCommand(const string order_json)
       return;
    }
 
+   ulong ticket_to_close = (ulong)ExtractJsonDouble(order_json, "ticket");
+
+   if(command == "POSITION_CLOSE" || side == "CLOSE")
+   {
+      PrintFormat("[DISPATCH] Received POSITION_CLOSE command for ticket %I64u on %s", ticket_to_close, symbol);
+      bool closed = false;
+      if(ticket_to_close > 0)
+         closed = m_trade.PositionClose(ticket_to_close);
+      else
+         closed = m_trade.PositionClose(symbol);
+
+      uint retcode = m_trade.ResultRetcode();
+      MarkRequestProcessed(req_id);
+
+      if(closed && (retcode == TRADE_RETCODE_DONE || retcode == TRADE_RETCODE_PLACED))
+      {
+         PrintFormat("[CLOSED] Position %I64u closed successfully!", ticket_to_close);
+         SendExecutionCallback(req_id, idemp_key, "CLOSED", retcode, ticket_to_close, symbol, "CLOSE", volume, 0.0, 0.0, 0.0, "");
+      }
+      else
+      {
+         string err = StringFormat("Position close failed: [%u] %s", retcode, GetRetcodeDescription(retcode));
+         PrintFormat("[REJECTED] %s", err);
+         SendExecutionCallback(req_id, idemp_key, "REJECTED", retcode, ticket_to_close, symbol, "CLOSE", volume, 0.0, 0.0, 0.0, err);
+      }
+      return;
+   }
+
    PrintFormat("[DISPATCH] Received %s %s %.2f lots on %s (SL: %.5f, TP: %.5f)", side, command, volume, symbol, sl, tp);
 
    m_trade.SetExpertMagicNumber(InpMagicNumber);
@@ -314,7 +342,7 @@ void ExecuteOrderCommand(const string order_json)
 
    if(success && (retcode == TRADE_RETCODE_DONE || retcode == TRADE_RETCODE_PLACED))
    {
-      PrintFormat("[FILLED] Order filled successfully! Ticket: %d, Price: %.5f", ticket, price);
+      PrintFormat("[FILLED] Order filled successfully! Ticket: %I64u, Price: %.5f", ticket, price);
       SendExecutionCallback(req_id, idemp_key, "FILLED", retcode, ticket, symbol, side, volume, price, sl, tp, "");
    }
    else

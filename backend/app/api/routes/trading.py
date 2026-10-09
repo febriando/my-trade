@@ -12,7 +12,8 @@ from app.db.repositories.audit_repository import AuditRepository
 from app.services.position_service import PositionService
 from app.models.account import AccountResponse
 from app.models.position import PositionResponse
-from app.models.order import OrderResponse
+import uuid
+from app.models.order import OrderResponse, OrderCreate
 from app.models.signal import SignalResponse
 from app.models.risk import RiskEventCreate
 
@@ -62,6 +63,81 @@ async def list_positions(
         }
         for p in positions
     ]
+
+
+@router.post("/positions/{ticket}/close")
+async def close_position_by_ticket(
+    ticket: int,
+    account_id: Optional[str] = None,
+    db: AsyncSession = Depends(get_db)
+):
+    target_id = account_id or settings.MT5_ACCOUNT_ID
+    pos_repo = PositionRepository(db)
+    pos = await pos_repo.get_by_ticket(ticket)
+    if not pos or pos.is_closed:
+        raise HTTPException(status_code=404, detail=f"Active position with ticket {ticket} not found.")
+
+    ord_repo = OrderRepository(db)
+    idemp_key = f"CLOSE-{ticket}-{uuid.uuid4().hex[:8]}"
+    order_in = OrderCreate(
+        account_id=target_id,
+        idempotency_key=idemp_key,
+        symbol=pos.symbol,
+        side=pos.side,
+        order_type="MARKET",
+        requested_volume=float(pos.volume),
+        stop_loss=float(pos.stop_loss or 0.0),
+        take_profit=float(pos.take_profit or 0.0),
+        magic_number=pos.magic_number,
+        comment=f"CLOSE:{ticket}"
+    )
+    order = await ord_repo.create_order(order_in, status="RISK_APPROVED")
+    await db.commit()
+
+    return {
+        "status": "CLOSE_COMMAND_QUEUED",
+        "ticket": ticket,
+        "order_id": order.id,
+        "message": f"Close command for ticket {ticket} dispatched to MT5 EA."
+    }
+
+
+@router.post("/positions/close-all")
+async def close_all_open_positions(
+    account_id: Optional[str] = None,
+    db: AsyncSession = Depends(get_db)
+):
+    target_id = account_id or settings.MT5_ACCOUNT_ID
+    pos_repo = PositionRepository(db)
+    positions = await pos_repo.get_open_positions(target_id)
+    if not positions:
+        return {"status": "NO_OPEN_POSITIONS", "count": 0}
+
+    ord_repo = OrderRepository(db)
+    queued = []
+    for pos in positions:
+        idemp_key = f"CLOSE-{pos.ticket}-{uuid.uuid4().hex[:8]}"
+        order_in = OrderCreate(
+            account_id=target_id,
+            idempotency_key=idemp_key,
+            symbol=pos.symbol,
+            side=pos.side,
+            order_type="MARKET",
+            requested_volume=float(pos.volume),
+            stop_loss=float(pos.stop_loss or 0.0),
+            take_profit=float(pos.take_profit or 0.0),
+            magic_number=pos.magic_number,
+            comment=f"CLOSE:{pos.ticket}"
+        )
+        ord_model = await ord_repo.create_order(order_in, status="RISK_APPROVED")
+        queued.append({"ticket": pos.ticket, "order_id": ord_model.id})
+
+    await db.commit()
+    return {
+        "status": "ALL_CLOSE_COMMANDS_QUEUED",
+        "count": len(queued),
+        "queued": queued
+    }
 
 
 @router.get("/orders")

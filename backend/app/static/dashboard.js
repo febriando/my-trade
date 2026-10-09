@@ -81,10 +81,13 @@ async function updateDashboard() {
                         <td style="color:${p.profit >= 0 ? 'var(--color-success)' : 'var(--color-danger)'}; font-weight:600;">
                             ${p.profit >= 0 ? '+' : ''}${p.profit.toFixed(2)}
                         </td>
+                        <td>
+                            <button onclick="closePosition(${p.ticket})" style="padding: 3px 8px; font-size: 11px; font-weight: 700; background: #dc2626; color: #fff; border: 1px solid #b91c1c; border-radius: 3px; cursor: pointer;">CLOSE</button>
+                        </td>
                     </tr>
                 `).join("");
             } else {
-                posBody.innerHTML = '<tr><td colspan="9" class="empty-state">No open positions</td></tr>';
+                posBody.innerHTML = '<tr><td colspan="10" class="empty-state">No open positions</td></tr>';
             }
         }
 
@@ -148,3 +151,66 @@ setInterval(() => {
 // Auto-refresh interval (every 2.5s)
 updateDashboard();
 setInterval(updateDashboard, 2500);
+
+// Interactive manual test trade trigger
+async function triggerTestTrade(side) {
+    const btn = document.getElementById(side === 'BUY' ? 'btn-test-buy' : 'btn-test-sell');
+    const origText = btn.textContent;
+    btn.textContent = "SENDING...";
+    btn.disabled = true;
+    try {
+        const res = await fetch("/api/v1/bridge/test-trade", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ symbol: "XAUUSD", side: side })
+        });
+        const data = await res.json();
+        if (data.status === "ORDER_CREATED") {
+            alert(`Order Created & Queued for MT5!\nSide: ${data.side}\nVolume: ${data.volume} lots\nSL: ${data.stop_loss}\nTP: ${data.take_profit}`);
+        } else {
+            alert(`Order Rejected by Risk Engine!\nStatus: ${data.status}\nReasons: ${data.risk_result?.rejection_reasons?.join("\n")}`);
+        }
+        await updateDashboard();
+    } catch (e) {
+        alert("Error sending test trade: " + e.message);
+    } finally {
+        btn.textContent = origText;
+        btn.disabled = false;
+    }
+}
+
+// Close single position by ticket
+async function closePosition(ticket) {
+    if (!confirm(`Confirm close for position ticket #${ticket}?`)) return;
+    try {
+        const res = await fetch(`/api/v1/positions/${ticket}/close`, { method: "POST" });
+        const data = await res.json();
+        if (res.ok) {
+            alert(`Close order dispatched for ticket #${ticket}! MT5 is executing close.`);
+        } else {
+            alert(`Failed to close position: ${data.detail || data.message}`);
+        }
+        await updateDashboard();
+    } catch (e) {
+        alert("Error closing position: " + e.message);
+    }
+}
+
+// Emergency close all positions
+async function closeAllPositions() {
+    if (!confirm("Are you sure you want to CLOSE ALL open positions?")) return;
+    try {
+        const res = await fetch("/api/v1/positions/close-all", { method: "POST" });
+        const data = await res.json();
+        if (res.ok) {
+            alert(`Emergency close dispatched for ${data.count} position(s)!`);
+        } else {
+            alert(`Failed to close positions: ${data.detail || data.message}`);
+        }
+        await updateDashboard();
+    } catch (e) {
+        alert("Error closing positions: " + e.message);
+    }
+}
+
+

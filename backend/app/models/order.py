@@ -28,12 +28,13 @@ class OrderCommand(BaseModel):
     idempotency_key: str
     command: Literal["ORDER_SEND", "POSITION_MODIFY", "POSITION_CLOSE"] = "ORDER_SEND"
     symbol: str
-    side: Literal["BUY", "SELL"]
-    volume: float
+    side: Literal["BUY", "SELL", "CLOSE"] = "BUY"
+    volume: float = 0.0
+    ticket: int | None = None
     order_type: str = "MARKET"
-    stop_loss: float
-    take_profit: float
-    magic_number: int
+    stop_loss: float = 0.0
+    take_profit: float = 0.0
+    magic_number: int = 0
     comment: str | None = None
 
 

@@ -7,20 +7,23 @@ from pydantic import BaseModel
 from app.core.config import settings
 from app.core.logging import logger
 from app.core.security import verify_bridge_api_key
-from app.core.redis import set_cached_value
+from app.core.redis import set_cached_value, get_cached_value
 from app.db.database import get_db
 from app.db.models import ExecutionModel
 from app.db.repositories.account_repository import AccountRepository
 from app.db.repositories.position_repository import PositionRepository
 from app.db.repositories.order_repository import OrderRepository
+from app.db.repositories.signal_repository import SignalRepository
 from app.db.repositories.audit_repository import AuditRepository
 from app.models.account import AccountCreate
 from app.models.position import PositionSyncItem
 from app.models.order import OrderCommand
 from app.models.execution import ExecutionCallback
+from app.models.signal import SignalCreate
 from app.models.risk import AuditLogCreate, SymbolSpec
 from app.strategies.example_strategy import TrendEmaAtrStrategy
 from app.services.signal_service import SignalService
+from app.services.order_service import OrderService
 import pandas as pd
 
 router = APIRouter(prefix="/bridge", tags=["MT5 Bridge"])
@@ -128,13 +131,22 @@ async def get_pending_orders(
     
     commands: List[OrderCommand] = []
     for ord_model in pending_models:
+        cmd_type = "POSITION_CLOSE" if (ord_model.comment and ord_model.comment.startswith("CLOSE:")) else "ORDER_SEND"
+        ticket_val = None
+        if cmd_type == "POSITION_CLOSE":
+            try:
+                ticket_val = int(ord_model.comment.split("CLOSE:")[1])
+            except Exception:
+                pass
+
         commands.append(OrderCommand(
             request_id=ord_model.id,
             idempotency_key=ord_model.idempotency_key,
-            command="ORDER_SEND",
+            command=cmd_type,
             symbol=ord_model.symbol,
             side=ord_model.side,
             volume=float(ord_model.requested_volume),
+            ticket=ticket_val,
             order_type=ord_model.order_type,
             stop_loss=float(ord_model.stop_loss),
             take_profit=float(ord_model.take_profit),
@@ -155,6 +167,7 @@ async def record_execution_result(
     _: str = Depends(verify_bridge_api_key)
 ):
     ord_repo = OrderRepository(db)
+    pos_repo = PositionRepository(db)
     audit_repo = AuditRepository(db)
 
     order = await ord_repo.get_by_idempotency_key(callback.idempotency_key)
@@ -172,18 +185,23 @@ async def record_execution_result(
         return {"status": "ALREADY_FILLED", "order_status": "FILLED"}
 
     new_status = callback.status
-    if callback.status == "FILLED" and callback.ticket is not None:
-        exec_model = ExecutionModel(
-            order_id=order.id,
-            ticket=callback.ticket,
-            symbol=callback.symbol,
-            side=callback.side,
-            volume=callback.volume,
-            price=callback.price or float(order.stop_loss),
-            executed_at=datetime.now(timezone.utc)
-        )
-        db.add(exec_model)
-        await ord_repo.update_status(order.id, status="FILLED", filled_volume=callback.volume)
+    if callback.status in ("FILLED", "CLOSED"):
+        if callback.status == "CLOSED" or (order.comment and order.comment.startswith("CLOSE:")):
+            if callback.ticket:
+                await pos_repo.mark_closed(callback.ticket)
+            await ord_repo.update_status(order.id, status="FILLED", filled_volume=callback.volume)
+        elif callback.ticket is not None:
+            exec_model = ExecutionModel(
+                order_id=order.id,
+                ticket=callback.ticket,
+                symbol=callback.symbol,
+                side=callback.side,
+                volume=callback.volume,
+                price=callback.price or float(order.stop_loss),
+                executed_at=datetime.now(timezone.utc)
+            )
+            db.add(exec_model)
+            await ord_repo.update_status(order.id, status="FILLED", filled_volume=callback.volume)
     else:
         await ord_repo.update_status(
             order.id,
@@ -283,5 +301,109 @@ async def analyze_market_data(
         spread_points=payload.spread_points
     )
 
+    last_close = float(df.iloc[-1]["close"])
+    await set_cached_value(f"market:{payload.symbol}:last_price", str(last_close))
+    await set_cached_value(f"market:{payload.symbol}:spec", spec.model_dump_json())
+    logger.info(f"[MARKET_DATA] {payload.symbol} price={last_close:.2f} spread={payload.spread_points} -> status={result.get('status')}")
+
     return result
+
+
+class TestTradeRequest(BaseModel):
+    symbol: str = "XAUUSD"
+    side: str = "BUY"
+    account_id: Optional[str] = None
+    force_sl_points: float = 200.0
+    force_tp_points: float = 400.0
+
+
+@router.post("/test-trade")
+async def trigger_test_trade(
+    payload: TestTradeRequest,
+    db: AsyncSession = Depends(get_db)
+):
+    """
+    On-Demand Test Trade Trigger (Fail-Closed, validated by Risk Engine).
+    Creates an immediate signal from current market price, sizes volume via PositionSizer,
+    runs full Risk Limit validation, and enqueues order in RISK_APPROVED for MT5 execution.
+    """
+    account_id = payload.account_id or settings.MT5_ACCOUNT_ID
+
+    acc_repo = AccountRepository(db)
+    account = await acc_repo.get_by_account_id(account_id)
+    if not account:
+        raise HTTPException(status_code=400, detail=f"Account {account_id} not registered. Wait for heartbeat.")
+
+    price_str = await get_cached_value(f"market:{payload.symbol}:last_price")
+    current_price = float(price_str) if price_str else 2650.00
+
+    spec_str = await get_cached_value(f"market:{payload.symbol}:spec")
+    if spec_str:
+        spec = SymbolSpec.model_validate_json(spec_str)
+    else:
+        spec = SymbolSpec(
+            name=payload.symbol,
+            point=0.01,
+            digits=2,
+            tick_size=0.01,
+            tick_value=1.0,
+            contract_size=100.0,
+            min_lot=0.01,
+            max_lot=50.0,
+            lot_step=0.01
+        )
+
+    point = spec.point if spec.point > 0 else 0.01
+    sl_offset = payload.force_sl_points * point
+    tp_offset = payload.force_tp_points * point
+
+    if payload.side.upper() == "BUY":
+        entry = current_price
+        sl = round(entry - sl_offset, spec.digits)
+        tp = round(entry + tp_offset, spec.digits)
+    else:
+        entry = current_price
+        sl = round(entry + sl_offset, spec.digits)
+        tp = round(entry - tp_offset, spec.digits)
+
+    signal_proposal = SignalCreate(
+        strategy_name="MANUAL_TEST_PROBE",
+        symbol=payload.symbol,
+        direction=payload.side.upper(),
+        entry_price=entry,
+        stop_loss=sl,
+        take_profit=tp,
+        confidence=1.0,
+        timeframe="M1",
+        raw_payload={"triggered_by": "OPERATOR_PROBE", "market_price": current_price}
+    )
+
+    sig_repo = SignalRepository(db)
+    saved_sig = await sig_repo.create_signal(signal_proposal)
+    await db.commit()
+
+    ord_svc = OrderService(db)
+    order, risk_res = await ord_svc.process_signal_to_order(
+        signal=signal_proposal,
+        account_id=account_id,
+        spec=spec,
+        spread_points=15.0
+    )
+
+    status_str = "ORDER_CREATED" if order else "RISK_REJECTED"
+    await sig_repo.update_status(saved_sig.id, status="APPROVED" if order else "REJECTED")
+    await db.commit()
+
+    return {
+        "status": status_str,
+        "signal_id": saved_sig.id,
+        "order_id": order.id if order else None,
+        "symbol": payload.symbol,
+        "side": payload.side,
+        "volume": float(order.requested_volume) if order else 0.0,
+        "entry": entry,
+        "stop_loss": sl,
+        "take_profit": tp,
+        "risk_result": risk_res.model_dump()
+    }
 

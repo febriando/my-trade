@@ -85,16 +85,26 @@ class RiskManager:
         if pos_err:
             rejections.append(pos_err)
 
+        current_sym_vol = sum(float(p.volume) for p in open_positions if p.symbol == req.symbol and not p.is_closed)
+        current_tot_vol = sum(float(p.volume) for p in open_positions if not p.is_closed)
+        rem_sym_exp = max(0.0, settings.RISK_MAX_EXPOSURE_PER_SYMBOL - current_sym_vol)
+        rem_tot_exp = max(0.0, settings.RISK_MAX_TOTAL_EXPOSURE - current_tot_vol)
+        max_allowed_vol = min(rem_sym_exp, rem_tot_exp)
+
+        if max_allowed_vol <= 0:
+            rejections.append(f"Maximum allowed exposure reached for {req.symbol} (current open: {current_sym_vol:.2f} lots, limit: {settings.RISK_MAX_EXPOSURE_PER_SYMBOL:.2f} lots).")
+
         # 7. Calculate Position Sizing
         lot_size, actual_risk = PositionSizer.calculate_lot_size(
             equity=equity,
             risk_pct=settings.RISK_MAX_RISK_PER_TRADE_PCT,
             entry_price=req.entry_price,
             stop_loss=req.stop_loss,
-            spec=spec
+            spec=spec,
+            max_allowed_volume=max_allowed_vol
         )
 
-        if lot_size <= 0:
+        if lot_size <= 0 and max_allowed_vol > 0:
             rejections.append("Calculated position size is 0.0 or below minimum permissible risk threshold.")
 
         # 8. Verify Sized Exposure Limits
